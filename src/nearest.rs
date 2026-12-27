@@ -12,12 +12,16 @@ pub fn kd_nearest_by<'a, T, P: KdPoint>(
     query: &P,
     get: impl Fn(&T, usize) -> P::Scalar + Copy,
 ) -> ItemAndDistance<'a, T, P::Scalar> {
+    use num_traits::Zero;
+    const LEAF_SIZE: usize = 8;
+
+    #[inline(always)]
     fn distance_squared<P: KdPoint, T>(
         p1: &P,
         p2: &T,
         get: impl Fn(&T, usize) -> P::Scalar,
     ) -> P::Scalar {
-        let mut squared_distance = <P::Scalar as num_traits::Zero>::zero();
+        let mut squared_distance = P::Scalar::zero();
         for i in 0..P::dim() {
             let diff = p1.at(i) - get(p2, i);
             squared_distance += diff * diff;
@@ -26,44 +30,107 @@ pub fn kd_nearest_by<'a, T, P: KdPoint>(
     }
     fn recurse<'a, T, Q: KdPoint>(
         nearest: &mut ItemAndDistance<'a, T, Q::Scalar>,
-        kdtree: &'a [T],
+        mut kdtree: &'a [T],
         get: impl Fn(&T, usize) -> Q::Scalar + Copy,
         query: &Q,
-        axis: usize,
+        mut axis: usize,
     ) {
-        let mid_idx = kdtree.len() / 2;
-        let item = &kdtree[mid_idx];
-        let squared_distance = distance_squared(query, item, get);
-        if squared_distance < nearest.squared_distance {
-            nearest.item = item;
-            nearest.squared_distance = squared_distance;
-            use num_traits::Zero;
-            if nearest.squared_distance.is_zero() {
+        let dim = Q::dim();
+        loop {
+            if kdtree.len() <= LEAF_SIZE {
+                for item in kdtree {
+                    let squared_distance = distance_squared(query, item, get);
+                    if squared_distance < nearest.squared_distance {
+                        nearest.item = item;
+                        nearest.squared_distance = squared_distance;
+                        if squared_distance.is_zero() {
+                            return;
+                        }
+                    }
+                }
                 return;
             }
-        }
-        let mid_pos = get(item, axis);
-        let [branch1, branch2] = if query.at(axis) < mid_pos {
-            [&kdtree[..mid_idx], &kdtree[mid_idx + 1..]]
-        } else {
-            [&kdtree[mid_idx + 1..], &kdtree[..mid_idx]]
-        };
-        if !branch1.is_empty() {
-            recurse(nearest, branch1, get, query, (axis + 1) % Q::dim());
-        }
-        if !branch2.is_empty() {
-            let diff = query.at(axis) - mid_pos;
-            if diff * diff < nearest.squared_distance {
-                recurse(nearest, branch2, get, query, (axis + 1) % Q::dim());
+            let axis_checked = if axis < dim { axis } else { 0 };
+            let mid_idx = kdtree.len() / 2;
+            let item = &kdtree[mid_idx];
+            let q_pos = query.at(axis_checked);
+            let mid_pos = get(item, axis_checked);
+            let diff = q_pos - mid_pos;
+            let diff_sq = diff * diff;
+            let [branch1, branch2] = if q_pos < mid_pos {
+                [&kdtree[..mid_idx], &kdtree[mid_idx + 1..]]
+            } else {
+                [&kdtree[mid_idx + 1..], &kdtree[..mid_idx]]
+            };
+            let next_axis = if axis_checked + 1 == dim {
+                0
+            } else {
+                axis_checked + 1
+            };
+            // Both branches are non-empty because kdtree.len() > LEAF_SIZE >= 2.
+            recurse(nearest, branch1, get, query, next_axis);
+            if diff_sq < nearest.squared_distance {
+                let squared_distance = distance_squared(query, item, get);
+                if squared_distance < nearest.squared_distance {
+                    nearest.item = item;
+                    nearest.squared_distance = squared_distance;
+                    if squared_distance.is_zero() {
+                        return;
+                    }
+                }
+                if diff_sq < nearest.squared_distance {
+                    kdtree = branch2;
+                    axis = next_axis;
+                    continue;
+                }
             }
+            return;
         }
     }
     assert!(!kdtree.is_empty());
+    if kdtree.len() <= LEAF_SIZE {
+        let mut nearest = ItemAndDistance {
+            item: &kdtree[0],
+            squared_distance: distance_squared(query, &kdtree[0], get),
+        };
+        if nearest.squared_distance.is_zero() {
+            return nearest;
+        }
+        for item in &kdtree[1..] {
+            let squared_distance = distance_squared(query, item, get);
+            if squared_distance < nearest.squared_distance {
+                nearest.item = item;
+                nearest.squared_distance = squared_distance;
+                if squared_distance.is_zero() {
+                    return nearest;
+                }
+            }
+        }
+        return nearest;
+    }
+    let mid_idx = kdtree.len() / 2;
+    let root = &kdtree[mid_idx];
     let mut nearest = ItemAndDistance {
-        item: &kdtree[0],
-        squared_distance: distance_squared(query, &kdtree[0], get),
+        item: root,
+        squared_distance: distance_squared(query, root, get),
     };
-    recurse(&mut nearest, kdtree, get, query, 0);
+    if nearest.squared_distance.is_zero() {
+        return nearest;
+    }
+    let q_pos = query.at(0);
+    let mid_pos = get(root, 0);
+    let diff = q_pos - mid_pos;
+    let diff_sq = diff * diff;
+    let [branch1, branch2] = if q_pos < mid_pos {
+        [&kdtree[..mid_idx], &kdtree[mid_idx + 1..]]
+    } else {
+        [&kdtree[mid_idx + 1..], &kdtree[..mid_idx]]
+    };
+    let next_axis = if 1 == P::dim() { 0 } else { 1 };
+    recurse(&mut nearest, branch1, get, query, next_axis);
+    if diff_sq < nearest.squared_distance {
+        recurse(&mut nearest, branch2, get, query, next_axis);
+    }
     nearest
 }
 
