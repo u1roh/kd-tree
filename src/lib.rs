@@ -294,7 +294,7 @@ impl<T, N: Unsigned> KdSliceN<T, N> {
     }
 
     pub fn within_by_cmp(&self, compare: impl Fn(&T, usize) -> Ordering + Copy) -> Vec<&T> {
-        kd_within_by_cmp(self, N::to_usize(), compare)
+        kd_within_by_cmp::<T, N>(self, compare)
     }
 
     pub fn within_by<Q: KdPoint<Dim = N>>(
@@ -338,25 +338,7 @@ impl<T, N: Unsigned> KdSliceN<T, N> {
         radius: Q::Scalar,
         coord: impl Fn(&T, usize) -> Q::Scalar + Copy,
     ) -> Vec<&T> {
-        let mut results = self.within_by_cmp(|item, k| {
-            let coord = coord(item, k);
-            if coord < query.at(k) - radius {
-                Ordering::Less
-            } else if coord > query.at(k) + radius {
-                Ordering::Greater
-            } else {
-                Ordering::Equal
-            }
-        });
-        results.retain(|item| {
-            let mut distance = <Q::Scalar as num_traits::Zero>::zero();
-            for k in 0..N::to_usize() {
-                let diff = coord(item, k) - query.at(k);
-                distance += diff * diff;
-            }
-            distance < radius * radius
-        });
-        results
+        kd_within_radius_by(self, query, radius, coord)
     }
 
     /// search points within k-dimensional sphere
